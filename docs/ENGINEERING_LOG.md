@@ -5848,6 +5848,237 @@ Settings card test checks the new path.
 - The app does not show the file. A command to read it back would be one more
   way for the page to read a file, for a file a text editor opens.
 
+### v2.1.4: A retest that read a check run only at the retest, a moved host and a stopped sweep as change
+
+From the review of v2.1.3 (items 1, 2, 4, 5 and 6, and idea C). Each fix has a
+test that fails without it; no migration. No rule or score changes, so the
+rule set stays at 13, and nothing here moves a position. The five groups and
+the delta's fields keep their names; three fields are added.
+
+- **A check the operator ran by hand only at the retest raised NEWLY FOUND.**
+  INSPECT, WEB EXPOSURE and the SMB drawer run only where the operator runs
+  them, so anonymous FTP, a readable `/.git/config` and an open share on a host
+  nothing had changed on were NEWLY FOUND when only the retest had run the
+  check. `archiveChecks` now records where each ran: INSPECT by the ports it
+  examined (`ports_examined`, with a web port whose check ran in part, not one
+  a stopped scan never reached, and each finding's own port), the web exposure
+  check by host, as a run follows a redirect to HTTPS on the same address to
+  another port and the archive keeps the finding's port, not the run's, and the
+  share check where its question was answered (`shares` a list; `[]` is an
+  answer, `null` is not). A finding of one of these on a host and port the
+  baseline's archive lists open, with no record of that check there, is NOT
+  CHECKED IN THE BASELINE. A record from before `ports_examined` is read as
+  having looked everywhere, so an older baseline moves nothing; a port closed
+  at the baseline, a sweep with no row, or no archive leaves the finding NEWLY
+  FOUND, as for the SMB and TLS checks.
+- **A host DHCP moved read NO LONGER SEEN at its old address.** Hosts are
+  matched by address, so the RDP machine moved from .41 to .42 had its finding
+  NO LONGER SEEN, evidence of remediation, because the device now at .41 has no
+  RDP. Where the baseline's archive and the export each record a MAC address
+  for the address (the engine's reading of the ARP table) and none is the same,
+  the address's baseline findings are NOT RE-CHECKED, on every route, the DEEP
+  sweep's own SMB and TLS checks included. Only towards NOT RE-CHECKED: a MAC
+  missing on either side changes nothing, and a case or separator difference
+  is the same MAC. At its new address the host is NEWLY FOUND, and the section's
+  key says hosts are matched by address.
+- **A baseline did not say which archive it was recorded from.** A baseline
+  recorded from a host report (EXPORT NODE REPORT) names no sweep or survey, so
+  the section said its data could not be dated "as this computer holds neither
+  its archive nor the time its sweep ended" while it held the archive, and a
+  survey's baseline whose archive was deleted spoke of a sweep. BASELINE now
+  keeps its archive's id, time and kind (`sweep`, `host` or `survey`) in
+  `assessment_baselines.notes`, a column written as null and read nowhere
+  until now, as `{"v":1,"source":{...}}`. The section dates the baseline by that
+  time where its sweep's row records no end, whether or not the archive is
+  still here, and reads the baseline's checks from that archive rather than
+  every archive of its sweep, so a sweep saved before the SMB drawer ran and
+  again after is the one the baseline holds the findings of. An older baseline
+  is read as before, and when it cannot be dated the section says why for what
+  it names: a sweep's archive and end gone, a survey's archive gone, or no
+  sweep or survey named. A host report's baseline still has no sweep row, so
+  nothing it lacks moves to NOT CHECKED IN THE BASELINE.
+- **A stopped baseline sweep was not said to be stopped.** A baseline from a
+  sweep HALT stopped holds nothing about the addresses it never reached, so a
+  finding on one is NEWLY FOUND though nobody looked there then. The section
+  now says so in an amber box before the counts, with how many of the planned
+  addresses the sweep had reached (summed from `sweepScopes`; "not recorded"
+  where a stopped subnet does not record its figures). A host the sweep names
+  as not probed (`failedHosts`, a probe that failed) is NOT CHECKED IN THE
+  BASELINE; the other addresses it never reached are only counted, so their
+  findings stay NEWLY FOUND, and the box says why.
+- **One baseline issue was STILL OPEN twice.** An export that holds the retest
+  sweep saved before INSPECT and again after holds the port-only Redis finding
+  and its proof from different archives, and `dedupeFindings` works within one
+  archive. The port-only finding is now dropped where the export holds its
+  proof, before comparing.
+
+In-app COMPARE (`compareSweeps`) was checked against these and differs on
+purpose: it compares two sweeps' ports by address and claims no fix, so a moved
+host reads as ports closed at one address and a new host at another, and it
+reads sweep rows, so a sweep stopped by HALT, which writes `completed_at`, is
+not called incomplete; it has no findings, so neither the checks run by hand
+nor the doubled proof reach it.
+
+Left as they are: a host given a new address is NEWLY FOUND there and its old
+findings are NOT RE-CHECKED only where both visits recorded a MAC for the old
+address; a WEB EXPOSURE run on one port counts as the web check having looked
+on the host's other web ports; and an address a stopped sweep never reached,
+which the archive only counts, keeps its findings NEWLY FOUND, as the section
+says.
+
+### v2.1.4: Tiles refused behind a block page, a figure left waiting, empty tables, and every retest row
+
+From the review of v2.1.3 (positions-map-engine: findings 1 and 4;
+retest-report: LOW 1 and 5, and idea 2). Each fix has a test that fails
+without it; no migration, no dependency and no new setting.
+
+- **SATELLITE still went back and forth behind a block page, and so did DARK
+  with its style read from the cache.** v2.1.3 ended the returns when a return
+  failed at once on its style. SATELLITE's style is written out in the code,
+  and DARK's can come from the WebView's cache, so behind a filter that
+  answers the check and refuses the tiles, the style loads, every tile fails,
+  and the map went offline on its tiles 4 s or more later, as for a lost
+  connection. The review's driver counted 13 returns in 20 minutes. A tile
+  error cannot tell a filter from a dead spot: MapLibre reports a network
+  failure, a CORS refusal and a 403 page sent without CORS headers alike, as
+  status 0. So a return that draws no basemap tile before its tiles fail now
+  asks the server once more, at once, with the same HEAD request, which names
+  no area. An answer means the server is there and its tiles are not: the
+  returns end, as for a style, until the window reports a connection or RETRY
+  builds a new map. No answer means a dead spot began after the return, and
+  the returns go on, the hold-off doubling as before. A return whose tiles
+  drew is a return that worked, and a later run of failures is a connection
+  lost, as before. On the stub, over 20 minutes, each basemap now makes one
+  return, two checks and no more. The style path is unchanged.
+- **A parked rig's map stayed blank.** Tiles count as stopped only after 6
+  failures spread over at least 4 s (`lostAfterMs`), so that a burst of bad
+  tiles is never enough. MapLibre does not ask again for a failed tile while
+  it is in view, so a map that does not move fails in one burst: parked where
+  the tiles cannot load, it never went offline and said only that the imagery
+  might be incomplete. A map that has drawn no basemap tile since its style
+  was set now gives a burst `lostAfterMs` for one to load, and goes offline if
+  none has. One that has drawn a tile keeps the online map, as before.
+- **The message kept saying the map waits for the connection to change after
+  it had changed.** After a refused return, a new connection set the returns
+  going again but left the text, so the dashboard still read "…keeps this one
+  until the connection changes" and the Reports map still left out that the
+  online map comes back by itself. Both now go back to the plain offline text
+  when the window reports a connection.
+- **The report figure kept an online map whose tiles never arrived.** v2.1.3
+  swapped the backdrop when more tiles failed than loaded once the view
+  settled. A request that hangs holds back MapLibre's `idle`, and a SYN that
+  gets no answer fails on Windows after about 21 s, past the figure's 20 s
+  wait: the wait ran out with nothing failed, and the figure was the online
+  map with the survey blank. A wait that runs out now swaps the backdrop too.
+  An online figure that draws reaches `idle` well inside the wait.
+- **"No offline basemap archive could be read" under a grid drawn because the
+  installed archive would not load.** The note now says the archive was read
+  but would not load, on each of the three ways to the grid.
+- **An empty sweep printed a HOSTS table with its header and no rows.** It now
+  says "No host answered in this sweep (see SUBNET SWEEP COVERAGE)", with the
+  passive capture under it as before. A survey that heard no network says "No
+  network was heard in this survey." in place of a bare NETWORKS table and the
+  key under it.
+- **The PDF printed 60 rows a retest group and the rest nowhere:** in the
+  review's run, 60 of 318 STILL OPEN. **RETEST CSV**, in the EXPORT menu under
+  DATA once a baseline is chosen, writes every finding of the comparison, one
+  row each: RETEST (the group), SEVERITY, SUBJECT, FINDING, RISK_SCORE,
+  SUBJECT_TYPE, CATEGORY, FINGERPRINT, BASELINE and BASELINE_RECORDED, in the
+  PDF's order, through the cell writer the other CSVs use. The comparison is
+  the one a PDF of the archive holds (`ReportData.retest`), so the two cannot
+  disagree about a group. It is a file of its own: rows for the retest in the
+  archive's CSV would break its one row per access point or host, and a
+  second file from the same click would meet WebView2's prompt for more than
+  one download. The sentence under a cut group now says where the rest are.
+
+**Left out.**
+
+- A return that meets a passing failure of its style still ends the returns
+  until the connection changes or RETRY, as v2.1.3 designed it (the review's
+  scenario D). The tile path has the same edge, narrower: the link must drop
+  for the 4 s the tiles take to fail and be back for the check at once.
+- A merged PDF's retest has no CSV of its own. The RETEST CSV is made from one
+  archive and compares that archive alone with the baseline; the merged PDF's
+  sentence says so.
+- The second check and the tile rules are tested on the recording stub. A real
+  block page has not been met in WebView2.
+
+### v2.1.4: STOP as a failing receiver's port is dropped, and one full stop after a reason
+
+Items 12 and 13 of the review of v2.1.3 (positions, map and engine: findings 5
+and 6), both LOW, and both from before v2.1.3. Each change has a test that
+fails without it. The GPS tests run against fake ports on a fake clock, under a
+guard that blocks and records any real serial open or port listing: it
+recorded none.
+
+- **STOP could fail as the port of an unplugged receiver was dropped.** STOP
+  looked at `serial` twice under `_port_lock`, to see that it was open and then
+  to close it. The GPS thread closes a port whose third read in a row has
+  failed, and it set `serial` to None without that lock. A drop between STOP's
+  two looks left STOP closing None, and the engine answered "Command
+  'stop_scan' failed: 'NoneType' object has no attribute 'close'", shown as an
+  engine error. That came before the GPS thread was joined, before the engine
+  log recorded the stop and before `scan_stopped` was sent; the port was
+  closed anyway, by the drop. STOP now takes the handle out of `serial`, then
+  closes it, and the drop takes it out and closes it under the same lock, so
+  the two can no longer close one handle at once either. No code that holds
+  the lock takes it again or waits for another thread while it does (pyserial's
+  close cancels a pending read and does not wait for it), and the drop lists
+  the ports after it lets go.
+- **The port read twice where once would do.** `is_connected()` read `serial`
+  twice (`serial is not None and serial.is_open`), and `update()` once more for
+  the line. A STOP or a drop between two reads raised "'NoneType' object has no
+  attribute 'is_open'": on the GPS thread at STOP, ending a loop that was ending
+  anyway, and in the hardware test, which asks from a thread of its own whether
+  the survey holds the port, and went no further. Each reads it once now. Once
+  the reader is made, `serial` is set only under `_port_lock`.
+- **"…keeping the existing snapshot.. Still using data…"** Settings says a
+  failed UPDATE NOW as "Update failed: <reason>. Still using data generated …",
+  and the reason the engine gives when NVD sends nothing it can use ends with a
+  full stop of its own. Of the engine's own reasons only that one does, but the
+  Windows and library text the others carry can. Four more Settings messages
+  put a full stop after the host's reason the same way: an offline basemap that
+  could not be checked, an OPEN FOLDER or a SHOW IN FOLDER that fails, and a
+  purge that fails ("Purge failed: <reason>. Nothing is guaranteed…"). The
+  host's "Opening the folder is only supported on Windows." is one such
+  reason. Five messages outside Settings did the same: passive capture, and the
+  LAN audit's segmentation check and TLS scan, when they cannot start; Reports'
+  stored baselines when they cannot be read; and the banner when the engine
+  fails to start. All ten now end the reason with one full stop, whoever wrote
+  it, through one helper, `withFullStop` in `src/lib/sentence.ts`; the
+  engine's and the host's words are unchanged.
+
+**The tests.** Three in `test_gps_recovery.py`. The review's interleaving, with
+the third failed read let fail from the port's `is_open` as STOP reads it:
+STOP returns, no port is open, and RESUME opens the port; before, STOP failed
+with the review's error. The other order, STOP sent while the drop closes the
+port: STOP waits for the close, finds no port, and the port is closed once;
+before, STOP closed it inside the drop's close. STOP right after one read of
+`serial`: neither `is_connected()` nor `update()` raises. Six component tests
+and one router test, each failing before: a failed CVE update, with the
+engine's own reason and with one that has no data left to name; the basemap
+check, whose host reason has no full stop, then OPEN FOLDER, whose reason has
+one; SHOW IN FOLDER; a purge that fails, which goes no further; passive capture
+and the TLS scan refused by the engine; and an engine that fails to start.
+Each reason ends with a single full stop.
+The review's threaded race, 150 runs each of STOP and of STOP then RESUME at
+random moments around a search, still leaves no port open, no loop exception
+and no RESUME refused.
+
+Left out: the window is a few bytecodes. 3,000 runs of STOP at random moments
+around a drop, on real threads, found no failure on the old code either, so
+only the forced tests show it. The drop closes the port the reader holds when
+it gets the lock, and does not check that it is the one whose reads failed: a
+RESUME that opened a port in between would see that port closed as lost. The
+engine runs one command at a time, STOP waits up to 2 s for the GPS thread,
+and a read in progress ends when STOP closes the port, so that needs the GPS
+thread held up past STOP's wait; nothing guards against it. The segmentation
+check's message and the stored baselines' have no test that reaches them, and
+none was built for a line each. After a purge, an engine whose memory could
+not be cleared gives its reason in brackets, "(<reason>). Restart the
+engine…": no full stop is put straight after the reason, so that message is
+left as it is.
+
 ### v2.1.4: Back to an update that failed, what the log's mask let through, and the user's name in the engine's log
 
 From the review of v2.1.3 (host, Rust and log: findings 1 to 3, all LOW;
@@ -6013,6 +6244,12 @@ before stderr) and the 50 cases; a component test for the dropped count; and
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed
   whole, with no ping discovery. What was probed is reported per subnet.
+- **A retest matches hosts by address, not by device.** A host given a new
+  address since the baseline (a DHCP lease) is NEWLY FOUND at the new one. Its
+  findings at the old one are NOT RE-CHECKED only where both visits recorded a
+  MAC address there and the two differ, and the ARP table holds none for a
+  host on a routed subnet. A baseline recorded from a host report, or one whose
+  sweep's row is gone, moves nothing to NOT CHECKED IN THE BASELINE (v2.1.4).
 - **A host given up on keeps its socket until its probe returns.** A thread
   cannot be killed in Python, so an additional subnet that the sweep stopped
   waiting for finishes the host it is on before it stops. Nothing it finds is

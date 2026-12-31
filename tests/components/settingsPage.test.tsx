@@ -93,6 +93,21 @@ describe('the CVE update', () => {
     expect(await screen.findByText('Update failed: NVD returned 503. Still using data generated 29 Nov 2026.')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Update now/i })).toBeTruthy();
   });
+
+  // Finding 6 of the review of v2.1.3: "…keeping the existing snapshot.. Still using data…".
+  test('a reason that ends with a full stop of its own is not given a second', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Update now/i }));
+    // engine/cve_feed.py's own words when NVD sends nothing it can use.
+    act(() => emit('cve_update_error', {
+      message: 'NVD returned no version-pinned entries; keeping the existing snapshot.',
+      retained: { generated_at: '2026-11-29T08:00:00+00:00' },
+    }));
+    expect(await screen.findByText('Update failed: NVD returned no version-pinned entries; keeping the existing snapshot. Still using data generated 29 Nov 2026.')).toBeTruthy();
+    // Nor when there is no data left to name, and whoever wrote the stop.
+    act(() => emit('cve_update_error', { message: "NVD request failed for 'nginx:nginx': timed out." }));
+    expect(await screen.findByText("Update failed: NVD request failed for 'nginx:nginx': timed out.")).toBeTruthy();
+  });
 });
 
 describe('the CVE update and a lost engine', () => {
@@ -234,6 +249,21 @@ describe('the purge', () => {
     expect(screen.queryByText(/PURGE COMPLETE/)).toBeNull();
     expect(screen.getByText(/deleted rows may still be readable in the file: Error: database is locked/)).toBeTruthy();
     expect(screen.getByText(/still be read from ewac\.db/)).toBeTruthy();
+  });
+
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
+  test('a purge that fails ends its reason with one full stop, and goes no further', async () => {
+    renderPage();
+    // Any reason that ends with a full stop of its own.
+    whenInvoke('db_transaction', () => { throw 'The database is in use by another program.'; });
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+    expect(await screen.findByText('Purge failed: The database is in use by another program. '
+      + 'Nothing is guaranteed to have been deleted — re-check the footprint.')).toBeTruthy();
+    expect(sent.map(s => s.cmd)).not.toContain('purge_data');
   });
 
   test('the browser-side copies of the LAN audit go too, not only memory', async () => {

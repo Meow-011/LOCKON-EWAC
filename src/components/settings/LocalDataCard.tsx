@@ -31,6 +31,7 @@ import {
 import type { EngineMessage } from '../../types/engine';
 import { DataRow, RowNote, RowCallout } from './DataRow';
 import { errText, dayLabel, sizeLabel } from './format';
+import { withFullStop } from '../../lib/sentence';
 import { DiagramFrame, MapSourceChain } from './SettingsDiagrams';
 
 export function LocalDataCard() {
@@ -112,7 +113,7 @@ export function LocalDataCard() {
       const kept = d.retained?.generated_at
         ? ` Still using data generated ${dayLabel(d.retained.generated_at)}.`
         : '';
-      setCveMessage(`Update failed: ${d.message}.${kept}`);
+      setCveMessage(`Update failed: ${withFullStop(d.message)}${kept}`);
     });
 
     /*
@@ -151,7 +152,7 @@ export function LocalDataCard() {
     } catch (e) {
       setBasemap(null);
       setBasemapCoverageInfo(null);
-      setBasemapError(`The offline basemap could not be checked — ${errText(e)}.`);
+      setBasemapError(`The offline basemap could not be checked — ${withFullStop(errText(e))}`);
     }
   }, []);
 
@@ -263,7 +264,7 @@ export function LocalDataCard() {
               data-testid="basemap-open-folder"
               onClick={() => {
                 setBasemapFolderError(null);
-                openBasemapFolder().catch(e => setBasemapFolderError(`The folder could not be opened: ${errText(e)}.`));
+                openBasemapFolder().catch(e => setBasemapFolderError(`The folder could not be opened: ${withFullStop(errText(e))}`));
               }}
               title="Open the folder the archive goes in. Put a file named basemap.pmtiles there, then press Re-check."
               className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase"
@@ -345,7 +346,7 @@ export function LocalDataCard() {
                 data-testid="backup-show-in-folder"
                 onClick={() => {
                   setBackupFolderError(null);
-                  showBackupInFolder().catch(e => setBackupFolderError(`The folder could not be opened: ${errText(e)}.`));
+                  showBackupInFolder().catch(e => setBackupFolderError(`The folder could not be opened: ${withFullStop(errText(e))}`));
                 }}
                 className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase"
               >

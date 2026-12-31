@@ -18,7 +18,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
   handleDelete: (id: string) => void;
 }) {
   const renameReport = useReportStore(s => s.renameReport);
-  const { exportState, handleExportPDF, handleExportCSV, handleCopyRaw, handleExportKML, handleExportGeoJSON } = exports;
+  const { exportState, handleExportPDF, handleExportCSV, handleExportRetestCSV, handleCopyRaw, handleExportKML, handleExportGeoJSON } = exports;
   const { baselineId, setBaselineId, baselines, baselineError, refreshBaselines, handleCreateBaseline } = baselineState;
 
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -92,8 +92,8 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
             engagement gets deleted by someone who meant to send it.
           */}
           <ExportMenu
-            busy={exportState === 'PDF_LOADING'}
-            busyLabel="RENDERING"
+            busy={exportState === 'PDF_LOADING' || exportState === 'RETEST_CSV_LOADING'}
+            busyLabel={exportState === 'RETEST_CSV_LOADING' ? 'COMPARING' : 'RENDERING'}
             groups={[
               {
                 title: 'DOCUMENT',
@@ -116,6 +116,23 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
                     onSelect: () => handleExportCSV(selectedReport),
                     done: exportState === 'CSV_DONE',
                     doneLabel: 'CSV EXPORTED',
+                  },
+                  {
+                    /*
+                      The retest, every row of it: the PDF prints at most
+                      60 a group. Its own file, so the CSV above stays one
+                      row per access point or host whatever is chosen
+                      under COMPARE AGAINST.
+                    */
+                    id: 'retest-csv',
+                    label: 'RETEST CSV',
+                    hint: 'Every finding of the comparison with the chosen baseline, one row each with its group.',
+                    onSelect: () => { void handleExportRetestCSV(selectedReport); },
+                    done: exportState === 'RETEST_CSV_DONE',
+                    doneLabel: 'RETEST CSV EXPORTED',
+                    disabledReason: baselineId === null
+                      ? 'Choose a baseline under COMPARE AGAINST first.'
+                      : null,
                   },
                   {
                     id: 'json',

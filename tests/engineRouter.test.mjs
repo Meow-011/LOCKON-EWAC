@@ -675,6 +675,14 @@ test('when the retries run out, the banner says what to do next', () => {
   assert.match(last, /ewac-engine\.log/);
 });
 
+test('a start that fails gives its reason one full stop, then says what to do next', () => {
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was
+  // given a second, "…specified.. Restart". Windows' own messages end with one.
+  emit('spawn_failed', { message: 'The system cannot find the file specified.', attempt: 1 });
+  assert.match(connErrors.at(-1) ?? '',
+    /^Engine failed to start: The system cannot find the file specified\. Restart LOCKON EWAC; log: .*ewac-engine\.log$/);
+});
+
 test('a host from an earlier sweep does not land in the current one', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'DEEP');
   const current = useIntrusionStore.getState().currentSessionId;

@@ -17,7 +17,7 @@
 import { getDb, executeTransaction } from './database';
 import { SUPERSEDES_EXPOSED_PORT, type Finding, type Severity, type Confidence } from './riskEngine';
 import { portsProbedBy } from './sweepCompare';
-import { archiveChecks, emptyChecks, type ArchiveChecks } from './sweepChecks';
+import { archiveChecks, emptyChecks, sweepStopped, type ArchiveChecks, type StoppedSweep } from './sweepChecks';
 
 // ── Findings ────────────────────────────────────────────────────────────────
 
@@ -191,6 +191,53 @@ export interface DeltaFinding {
   risk_score: number;
 }
 
+/**
+ * The archive a baseline was recorded from, kept with it from v2.1.4.
+ *
+ * A baseline named only the sweep (session id) or survey (mission id) of its
+ * archive, so one recorded from EXPORT NODE REPORT, or from a sweep archive
+ * with no session id, named nothing: the retest could neither date it nor read
+ * its checks, and said the archive was not on this computer when it was (the
+ * review of v2.1.3). And of a sweep saved twice, before and after INSPECT, the
+ * retest read both archives as the baseline's, whichever it was recorded from.
+ */
+export interface BaselineSource {
+  /** What the archive holds: a LAN sweep, one host (EXPORT NODE REPORT), or a Wi-Fi survey. */
+  kind: 'sweep' | 'host' | 'survey';
+  /** Its id in `intel_reports`. */
+  archive_id: string;
+  /** When it was saved, epoch ms; null when the archive records no time. */
+  saved_at: number | null;
+}
+
+const SOURCE_KINDS: readonly BaselineSource['kind'][] = ['sweep', 'host', 'survey'];
+
+/*
+  Where a baseline keeps its source: `assessment_baselines.notes`, a free-text
+  column since migration 009 that nothing wrote or read, so no migration. As a
+  small versioned JSON object, `{"v": 1, "source": {...}}`, so a later version
+  can add to it, and anything else in the column reads as no source.
+*/
+function baselineNotes(source: BaselineSource | null | undefined): string | null {
+  if (!source || typeof source.archive_id !== 'string' || !source.archive_id || !SOURCE_KINDS.includes(source.kind)) return null;
+  const at = Number(source.saved_at);
+  return JSON.stringify({
+    v: 1,
+    source: { kind: source.kind, archive_id: source.archive_id, saved_at: Number.isFinite(at) && at > 0 ? at : null },
+  });
+}
+
+/** The source a baseline's `notes` keeps (`baselineNotes`), or null for anything else. */
+function sourceFromNotes(notes: unknown): BaselineSource | null {
+  if (typeof notes !== 'string' || !notes.trim().startsWith('{')) return null;
+  let parsed: any;
+  try { parsed = JSON.parse(notes); } catch { return null; }
+  const s = parsed && typeof parsed === 'object' && parsed.v === 1 ? parsed.source : null;
+  if (!s || typeof s !== 'object' || !SOURCE_KINDS.includes(s.kind) || typeof s.archive_id !== 'string' || !s.archive_id) return null;
+  const at = typeof s.saved_at === 'number' ? s.saved_at : NaN;
+  return { kind: s.kind, archive_id: s.archive_id, saved_at: Number.isFinite(at) && at > 0 ? at : null };
+}
+
 export interface RetestDelta {
   /**
    * In the baseline and in this export, listed as this export holds it. A
@@ -211,11 +258,15 @@ export interface RetestDelta {
    * SMB signing or SMBv1 finding on a host it lists with 445 open but recorded
    * neither reading for, a TLS finding on a host and port it lists open but
    * holds no TLS record for (QUICK and STEALTH inspect no TLS, DEEP only a
-   * host's first HTTPS port), and a weak cipher accepted only in families the
-   * baseline's TLS check marked not tested. Absent from the baseline because
-   * nobody looked, so it is not called new. Always empty when the baseline's
-   * sweep cannot be told (`baseline_sweep_mode` null): those findings stay in
-   * `newly_found`, as they always were.
+   * host's first HTTPS port), a weak cipher accepted only in families the
+   * baseline's TLS check marked not tested, a finding of a check the operator
+   * runs by hand (INSPECT, WEB EXPOSURE, the SMB drawer's share check) on a
+   * host and port it lists open but holds no record of that check for there
+   * (v2.1.4), and any finding on a host a sweep scope of it names as not
+   * probed (v2.1.4). Absent from the baseline because nobody looked, so it is
+   * not called new. Always empty when the baseline's sweep cannot be told
+   * (`baseline_sweep_mode` null): those findings stay in `newly_found`, as
+   * they always were.
    */
   not_checked_then: DeltaFinding[];
   /**
@@ -227,7 +278,9 @@ export interface RetestDelta {
    * file, Telnet ...) also counts as re-checked when a retest sweep that saw
    * the host probed its port and found it closed: the service it was about is
    * not there, as the port's own exposure finding says by being here. The
-   * closest this tool comes to "fixed" without someone marking it so.
+   * closest this tool comes to "fixed" without someone marking it so. Never a
+   * host finding at an address the two visits found answering with different
+   * MAC addresses (v2.1.4): that is `not_rechecked`.
    */
   no_longer_seen: DeltaFinding[];
   /**
@@ -235,6 +288,9 @@ export interface RetestDelta {
    * subject was not surveyed, the check that raised it (a WPS reading from the
    * beacon, an inspection, the default-login test) was not run this time or
    * did not complete, or no retest sweep is known to have probed that port.
+   * Also every host finding at an address where the baseline's archive and
+   * this export each record a MAC address and none is the same: hosts are
+   * matched by address, and another device may hold it now (DHCP).
    */
   not_rechecked: DeltaFinding[];
   baseline_label: string | null;
@@ -244,13 +300,35 @@ export interface RetestDelta {
    * When the baseline's data was gathered, which can be weeks before it was
    * recorded (`baseline_at`): the time the row of the sweep it names records it
    * ended (`completed_at`, written at the end and at HALT; SQLite UTC), or else
-   * when the earliest archive on this computer holding that sweep, or for a
-   * survey its mission, was saved (epoch ms). Null when this computer holds
-   * neither.
+   * when the archive it was recorded from was saved, as the baseline keeps it
+   * (v2.1.4), or for an older baseline when the earliest archive on this
+   * computer holding its sweep, or for a survey its mission, was saved (epoch
+   * ms). Null when none of them can be told.
    */
   baseline_gathered_at: string | number | null;
   /** What `baseline_gathered_at` is: the sweep's end, or an archive's save. */
   baseline_gathered_from: 'sweep' | 'archive' | null;
+  /**
+   * The archive the baseline was recorded from, as the baseline keeps it
+   * (v2.1.4 on): its id, when it was saved and what it holds. Null for a
+   * baseline recorded before v2.1.4, which names only its sweep or survey.
+   */
+  baseline_source: BaselineSource | null;
+  /**
+   * What the baseline was recorded from: a LAN sweep, one host (EXPORT NODE
+   * REPORT) or a Wi-Fi survey. Its source's kind where it keeps one; for an
+   * older baseline `sweep` when it names a sweep and `survey` when it names a
+   * mission, and null when it names neither (one recorded from a host report,
+   * or from a sweep archive with no session id).
+   */
+  baseline_kind: BaselineSource['kind'] | null;
+  /**
+   * The baseline's sweep was stopped before it finished, as its archive
+   * records (`sweepStopped`): the addresses it had probed, of those it
+   * planned, each null where not recorded. Null when its archive does not say
+   * so, or this computer holds no archive of it.
+   */
+  baseline_stopped: StoppedSweep | null;
   /**
    * The mode of the LAN sweep the baseline was recorded from, when what it
    * probed can be told from its row; null when it cannot: the baseline names no
@@ -420,26 +498,83 @@ export interface SweepRef {
   mode?: string | null;
 }
 
-/**
- * What the archives of one sweep recorded about the SMB and TLS checks it ran:
- * every LAN archive on this computer whose data names that session (SAVE can
- * write one sweep more than once). Read as text and matched after parsing, so
- * an archive whose data cannot be read establishes nothing and fails nothing.
- */
-async function sweepArchiveChecks(sessionId: string): Promise<ArchiveChecks | null> {
-  const db = await getDb();
-  const rows = await db.select<{ raw_data: unknown }[]>(
-    `SELECT raw_data FROM intel_reports WHERE type = 'INTRUSION' AND instr(raw_data, $1) > 0`, [sessionId]);
-  let checks: ArchiveChecks | null = null;
-  for (const { raw_data } of rows) {
-    let raw: any;
-    try { raw = typeof raw_data === 'string' ? JSON.parse(raw_data) : null; } catch { continue; }
-    if (raw && typeof raw === 'object' && (raw.sessionId ?? raw.session_id) === sessionId) {
-      checks = archiveChecks(raw, checks ?? emptyChecks());
-    }
+/** An archive's stored data as an object, or null when it cannot be read. */
+function parsedRaw(rawData: unknown): Record<string, any> | null {
+  try {
+    const raw = typeof rawData === 'string' ? JSON.parse(rawData) : null;
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
   }
-  return checks;
 }
+
+/**
+ * What the baseline's archive recorded about the checks it ran, and whether
+ * its sweep was stopped: the archive the baseline was recorded from, where it
+ * names one (v2.1.4) and this computer still holds it as a LAN archive; else,
+ * as before, every LAN archive on this computer whose data names the
+ * baseline's sweep (SAVE can write one sweep more than once), read as text and
+ * matched after parsing. An archive whose data cannot be read establishes
+ * nothing and fails nothing. Null checks when no archive is read.
+ *
+ * Read from that one archive, a sweep saved before INSPECT and again after is
+ * the archive the baseline holds the findings of, not both.
+ */
+async function baselineArchive(source: BaselineSource | null, sessionId: string | null)
+  : Promise<{ checks: ArchiveChecks | null; stopped: StoppedSweep | null }> {
+  const db = await getDb();
+  let raws: Record<string, any>[] = [];
+  if (source && source.kind !== 'survey') {
+    const [row] = await db.select<{ type: string; raw_data: unknown }[]>(
+      `SELECT type, raw_data FROM intel_reports WHERE id = $1`, [source.archive_id]);
+    const raw = row?.type === 'INTRUSION' ? parsedRaw(row.raw_data) : null;
+    if (raw) raws = [raw];
+  }
+  if (raws.length === 0 && sessionId && source?.kind !== 'survey') {
+    const rows = await db.select<{ raw_data: unknown }[]>(
+      `SELECT raw_data FROM intel_reports WHERE type = 'INTRUSION' AND instr(raw_data, $1) > 0 ORDER BY timestamp`, [sessionId]);
+    raws = rows.map(r => parsedRaw(r.raw_data))
+      .filter((raw): raw is Record<string, any> => raw !== null && (raw.sessionId ?? raw.session_id) === sessionId);
+  }
+  if (raws.length === 0) return { checks: null, stopped: null };
+  return {
+    checks: raws.reduce<ArchiveChecks>((into, raw) => archiveChecks(raw, into), emptyChecks()),
+    stopped: raws.map(sweepStopped).find(s => s !== null) ?? null,
+  };
+}
+
+/** The address a host finding is about: its subject, without the `:port` a web path's subject can carry. */
+function hostAddress(subject: unknown): string {
+  const s = String(subject ?? '').trim().toUpperCase();
+  return /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(s)?.[1] ?? s;
+}
+
+/** Whether a finding is about a host (`HOST|<ip>|...`), read from its fingerprint as the rest of the delta is. */
+function isHostFinding(f: DeltaFinding): boolean {
+  return String(f.fingerprint ?? '').split('|')[0] === 'HOST';
+}
+
+/*
+  The codes of the checks the operator runs by hand, by what has to have run
+  for a finding with that code to have been raised (riskEngine's SERVICE_RULES,
+  as engine/scanner/vuln_engine.py, web_exposure.py and smb_enum.py send them).
+  INSPECT's `smb_signing` is read as the SMB signing finding it shares a
+  fingerprint with, below.
+*/
+/** INSPECT (the vulnerability scan), on the finding's own port. */
+const INSPECT_CODES = new Set([
+  'ftp_anonymous', 'ssh_protocol_v1', 'ssh_openssh_outdated', 'ssh_openssh_aging', 'ssh_dropbear',
+  'redis_no_auth', 'mysql_exposed', 'telnet_cleartext',
+  'http_server_version', 'http_powered_by', 'http_missing_frame_options',
+]);
+/** The web exposure check, run from the drawer (WEB EXPOSURE) or by INSPECT on a web port. */
+const WEB_EXPOSURE_CODES = new Set([
+  'web_exposure_critical', 'web_exposure_high', 'web_exposure_medium', 'web_exposure_low',
+  'web_debug_console', 'web_debug_console_open',
+  'web_cleartext_login', 'web_cleartext_basic_auth', 'web_http_no_https_redirect',
+]);
+/** The SMB drawer's null-session share check. */
+const SHARE_CODES = new Set(['smb_null_session_ipc', 'smb_null_session_admin_share', 'smb_null_session_share']);
 
 /**
  * Whether the baseline's own archive shows it did not run the check behind
@@ -462,6 +597,16 @@ async function sweepArchiveChecks(sessionId: string): Promise<ArchiveChecks | nu
  *     records settled: RC4, 3DES, DES and EXPORT on every host up to v2.0.18.
  *     A weak suite seen only as the negotiated one has no family, and could
  *     have been seen then; that keeps the finding NEWLY FOUND.
+ *   - From v2.1.4, a finding of a check the operator runs by hand, on a host
+ *     and port the baseline lists open, where its archive holds no record of
+ *     that check there: INSPECT on that port (`ports_examined`), the web
+ *     exposure check anywhere on the host (a run follows a redirect to HTTPS
+ *     on the same address, wherever it leads), or the SMB drawer's share check
+ *     answered on that port. The review of v2.1.3 found anonymous FTP, a
+ *     readable `/.git/config` and an open share NEWLY FOUND on a host nothing
+ *     had changed on, because only the retest had run the check. A record from
+ *     before INSPECT listed the ports it examined is read as having looked at
+ *     every port, and a check that ran in part as having looked.
  */
 function uncheckedInBaseline(f: DeltaFinding, baseline: ArchiveChecks, current: ArchiveChecks | null): boolean {
   if (f.category !== 'service_config') return false;
@@ -469,6 +614,17 @@ function uncheckedInBaseline(f: DeltaFinding, baseline: ArchiveChecks, current: 
   const key = String(f.fingerprint ?? '').split('|')[3] ?? '';
   if (key === '445:smb_signing' || key === '445:smb_v1_enabled') {
     return baseline.smbOpen.has(host) && !baseline.settled.has(`${host}|${key}`);
+  }
+  const byHand = /^(\d+):([a-z0-9_]+)(?::.*)?$/.exec(key);
+  if (byHand && (INSPECT_CODES.has(byHand[2]) || WEB_EXPOSURE_CODES.has(byHand[2]) || SHARE_CODES.has(byHand[2]))) {
+    const port = Number(byHand[1]);
+    const code = byHand[2];
+    // Closed or not probed then: the service is what is new, and so is what it serves.
+    if (!baseline.tcpOpen.has(`${host}|${port}`)) return false;
+    const inspected = baseline.inspected.get(host);
+    if (INSPECT_CODES.has(code)) return !(inspected === 'all' || inspected?.has(port));
+    if (WEB_EXPOSURE_CODES.has(code)) return !baseline.webChecked.has(host);
+    return !baseline.sharesRead.has(`${host}|${port}`);
   }
   const tls = /^(\d+):(tls_\w+)$/.exec(key);
   if (!tls) return false;
@@ -479,6 +635,21 @@ function uncheckedInBaseline(f: DeltaFinding, baseline: ArchiveChecks, current: 
   const seen = current.weak.get(service) ?? [];
   return seen.length > 0
     && seen.every(family => family !== null && then.untested.has(family) && !then.settled.has(family));
+}
+
+/**
+ * Whether a host finding is on a host the baseline's sweep names as not
+ * probed (`failedHosts`: its probe failed) and holds no host record of: the
+ * baseline knows nothing about it, so nothing found there is new to it.
+ *
+ * The other addresses a stopped sweep never reached are only counted, so a
+ * finding on one of them stays NEWLY FOUND, and the section says the sweep was
+ * stopped (the review of v2.1.3).
+ */
+function unprobedInBaseline(f: DeltaFinding, baseline: ArchiveChecks): boolean {
+  if (!isHostFinding(f)) return false;
+  const host = hostAddress(f.subject_id);
+  return baseline.unprobed.has(host) && !baseline.hosts.has(host);
 }
 
 interface SweepRow { scan_mode: string; probed_ports: string | null; completed_at: string | null }
@@ -543,9 +714,13 @@ function toDelta(f: Finding | DeltaFinding): DeltaFinding {
  * baseline's surviving issues had left its mission: STILL OPEN listed what had
  * not been seen again, which is closer to the opposite. The baseline now keeps
  * its own copy (migration 022), and `finding_count` is the size of that copy.
+ *
+ * From v2.1.4 it also keeps the archive it was recorded from (`source`, in
+ * `notes`), so a retest dates it and reads its checks from that archive.
  */
 export async function createBaseline(label: string, context: {
-  mission_id?: string | null; session_id?: string | null; scope_id?: number | null; notes?: string;
+  mission_id?: string | null; session_id?: string | null; scope_id?: number | null;
+  source?: BaselineSource | null;
   findings: Finding[];
 }): Promise<number> {
   const unique = new Map<string, Finding>();
@@ -556,7 +731,7 @@ export async function createBaseline(label: string, context: {
       sql: `INSERT INTO assessment_baselines (label, mission_id, session_id, scope_id, finding_count, notes)
             VALUES ($1,$2,$3,$4,$5,$6)`,
       values: [label, context.mission_id ?? null, context.session_id ?? null,
-               context.scope_id ?? null, unique.size, context.notes ?? null],
+               context.scope_id ?? null, unique.size, baselineNotes(context.source)],
     },
     ...[...unique.values()].map(f => ({
       sql: `INSERT INTO baseline_findings
@@ -602,7 +777,8 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
  * records; a host with neither re-checks no host finding.
  *
  * The SMB and TLS checks are read from the archives (`sweepChecks`): the
- * baseline's from every archive of its sweep on this computer, this export's
+ * baseline's from the archive it was recorded from (v2.1.4), or for an older
+ * baseline every archive of its sweep on this computer, this export's
  * from `checks`. A finding those checks raise is settled by a DEEP retest when
  * the sweep's own check ran on that host and port at the baseline and
  * completed at the retest: absent then, it is NO LONGER SEEN. Up to v2.1.0
@@ -615,6 +791,11 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
  * that proved it on the same host and port compare as one issue
  * (`exposureOf`): until v2.1.3 a retest that inspected a host the baseline had
  * not called the exposure NO LONGER SEEN and the proof NEWLY FOUND.
+ *
+ * Hosts are matched by address. From v2.1.4 a baseline finding is never NO
+ * LONGER SEEN at an address where both sides record a MAC address and none is
+ * the same: another device may hold the address now. A host that moved shows
+ * at its new address as NEWLY FOUND, which the section's key says.
  */
 export async function compareToBaseline(
   baselineId: number,
@@ -635,19 +816,24 @@ export async function compareToBaseline(
   const db = await getDb();
   const base = await db.select<{
     label: string; created_at: string; finding_count: number; session_id: string | null; mission_id: string | null;
+    notes: string | null;
   }[]>(
-    `SELECT label, created_at, finding_count, session_id, mission_id FROM assessment_baselines WHERE id = $1`, [baselineId]);
+    `SELECT label, created_at, finding_count, session_id, mission_id, notes FROM assessment_baselines WHERE id = $1`, [baselineId]);
   if (base.length === 0) throw new Error(`Baseline ${baselineId} not found`);
 
   const recorded = await db.select<DeltaFinding[]>(
     `SELECT fingerprint, subject_type, subject_id, category, title, severity, risk_score
        FROM baseline_findings WHERE baseline_id = $1`, [baselineId]);
 
+  const source = sourceFromNotes(base[0].notes);
   const byRisk = (a: DeltaFinding, b: DeltaFinding) => b.risk_score - a.risk_score;
   const delta: RetestDelta = {
     still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
     baseline_label: base[0].label, baseline_at: base[0].created_at, baseline_sweep_mode: null,
     baseline_gathered_at: null, baseline_gathered_from: null,
+    baseline_source: source,
+    baseline_kind: source?.kind ?? (base[0].session_id ? 'sweep' : base[0].mission_id ? 'survey' : null),
+    baseline_stopped: null,
     // A count with no rows behind it: recorded before the rows were kept.
     baseline_unrecorded: recorded.length === 0 && (base[0].finding_count ?? 0) > 0,
   };
@@ -655,6 +841,17 @@ export async function compareToBaseline(
 
   const now = new Map<string, DeltaFinding>();
   for (const f of current.findings) if (f.fingerprint) now.set(f.fingerprint, toDelta(f));
+  /*
+    A port-only Telnet, Redis or MySQL finding and the service check's proof of
+    it on the same host and port are one issue: `dedupeFindings` keeps the proof
+    within one archive. Two archives of one sweep in the export, saved before
+    and after INSPECT, held both, and one baseline issue was STILL OPEN twice
+    (the review of v2.1.3). The baseline needs no such step: it was recorded
+    from one archive, through `dedupeFindings`.
+  */
+  const proved = new Set([...now.values()]
+    .filter(f => f.category === 'service_config').map(exposureOf).filter((e): e is string => e !== null));
+  for (const [fp, f] of now) if (f.category === 'exposed_service' && proved.has(fp)) now.delete(fp);
   const then = new Map(recorded.map(r => [r.fingerprint, r]));
   const observed = new Set([...current.observedSubjects].map(s => String(s).toUpperCase()));
   const wpsMeasured = new Set([...(current.wpsMeasuredSubjects ?? [])].map(s => String(s).toUpperCase()));
@@ -681,12 +878,17 @@ export async function compareToBaseline(
     When the baseline's data was gathered. The section printed only when the
     baseline was recorded, so a sweep four weeks old, recorded on the day of the
     retest, read as taken that day (the review of v2.1.2). When the sweep ended,
-    as its row records it, or else (the app closed during the sweep, or the row
-    is gone) when its archive was saved.
+    as its row records it, or else (the app closed during the sweep, the row is
+    gone, or the baseline names no sweep) when the archive it was recorded from
+    was saved, as it keeps that (v2.1.4), whether or not this computer still
+    holds the archive; for an older baseline, when its earliest archive was.
   */
   if (baselineRow?.completed_at) {
     delta.baseline_gathered_at = baselineRow.completed_at;
     delta.baseline_gathered_from = 'sweep';
+  } else if (source?.saved_at) {
+    delta.baseline_gathered_at = source.saved_at;
+    delta.baseline_gathered_from = 'archive';
   } else {
     const saved = await baselineArchivedAt(baselineSession, base[0].mission_id || null);
     if (saved !== null) {
@@ -707,9 +909,11 @@ export async function compareToBaseline(
   const coverage = new Map([...sweepsOf].map(([subject, refs]) =>
     [subject, refs.map(coverageOf).filter((c): c is SweepCoverage => c !== null)]));
 
-  // What the SMB and TLS checks recorded, at the baseline and now.
-  const baselineChecks = baselineSession ? await sweepArchiveChecks(baselineSession) : null;
+  // What the checks recorded, at the baseline and now, and whether the baseline's sweep was stopped.
+  const baselineRead = await baselineArchive(source, baselineSession);
+  const baselineChecks = baselineRead.checks;
   const currentChecks = current.checks ?? null;
+  delta.baseline_stopped = baselineRead.stopped;
   /*
     A finding the DEEP sweep's own SMB or TLS check raises, on this host and
     port: the baseline's sweep ran that check there (it settled it, or raised
@@ -749,18 +953,38 @@ export async function compareToBaseline(
     return exposure !== null && held.has(exposure);
   };
 
+  /*
+    A host finding at an address where the baseline's archive and this export
+    each record a MAC address, and none is the same: another device may hold
+    the address now. Hosts are matched by address, so the RDP machine that
+    DHCP moved from .41 to .42 read NO LONGER SEEN at .41, evidence of
+    remediation, because the device there now has no RDP (the review of
+    v2.1.3). Only ever towards NOT RE-CHECKED: a MAC missing on either side
+    changes nothing, and a gateway answering for every routed host, or a phone
+    that randomises its MAC, can only leave a finding not re-checked.
+  */
+  const movedSince = (f: DeltaFinding): boolean => {
+    if (!isHostFinding(f) || !baselineChecks || !currentChecks) return false;
+    const host = hostAddress(f.subject_id);
+    const before = baselineChecks.macs.get(host);
+    const after = currentChecks.macs.get(host);
+    return !!before?.size && !!after?.size && ![...before].some(mac => after.has(mac));
+  };
+
   for (const [fp, f] of now) {
     if (then.has(fp) || sameExposure(f, exposedThen)) delta.still_open.push(f);
     // Absent from the baseline because its sweep did not look there.
     else if (baselineSweep && !lookedThen(baselineSweep, f)) delta.not_checked_then.push(f);
     // Absent because the baseline's own record shows its check did not run.
     else if (baselineSweep && baselineChecks && uncheckedInBaseline(f, baselineChecks, currentChecks)) delta.not_checked_then.push(f);
+    // Absent because the baseline's sweep names the host as not probed.
+    else if (baselineSweep && baselineChecks && unprobedInBaseline(f, baselineChecks)) delta.not_checked_then.push(f);
     else delta.newly_found.push(f);
   }
   for (const [fp, f] of then) {
     if (now.has(fp) || sameExposure(f, exposedNow)) continue;
     const subject = String(f.subject_id).toUpperCase();
-    const rechecked = observed.has(subject) && (
+    const rechecked = !movedSince(f) && observed.has(subject) && (
       ALWAYS_EVALUATED.has(String(f.category ?? ''))
       || (f.category === 'wps' && wpsMeasured.has(subject))
       || (coverage.get(subject) ?? []).some(c => sweepCovers(c, f.category, f.fingerprint))

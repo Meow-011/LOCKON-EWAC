@@ -32,6 +32,8 @@ import {
   positionedRows,
   exportBaseName,
   buildCsv,
+  buildRetestCsv,
+  RETEST_GROUPS,
   severityCell,
   buildKml,
   buildGeoJson,
@@ -548,6 +550,80 @@ test('a LAN finding that is not filed under a host IP still reaches the CSV', ()
   assert.match(net[cols.indexOf('FINDINGS')], /DHCP servers answered/);
   assert.equal(net[cols.indexOf('RISK_SCORE')], '60');
   assert.equal(rows.length, 2, 'a host:port subject got a row of its own as well as its host');
+});
+
+// ── The retest CSV ──────────────────────────────────────────────────────────
+
+/** A finding of a retest group, as `compareToBaseline` lists it. Addresses from RFC 5737. */
+const deltaFinding = (over = {}) => ({
+  fingerprint: 'HOST|192.0.2.10|exposed_service|23', subject_type: 'HOST', subject_id: '192.0.2.10',
+  category: 'exposed_service', title: 'Telnet reachable', severity: 'HIGH', risk_score: 70, ...over,
+});
+const retestDelta = (over = {}) => ({
+  still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
+  baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
+  baseline_gathered_at: null, baseline_gathered_from: null, baseline_sweep_mode: 'DEEP', ...over,
+});
+/** Every cell is quoted by `csvRow`; these cells hold no `","`. */
+const cellsOf = line => line.slice(1, -1).split('","').map(c => c.replace(/""/g, '"'));
+
+test('the retest CSV holds every row of every group, past the 60 the PDF prints', () => {
+  /*
+    Review of v2.1.3, retest-report idea 2: the PDF printed 60 of 318 STILL
+    OPEN, and the other 258 appeared nowhere.
+  */
+  const stillOpen = Array.from({ length: 318 }, (_, i) => deltaFinding({
+    fingerprint: `HOST|192.0.2.${i % 200}|exposed_service|${1000 + i}`,
+    subject_id: `192.0.2.${i % 200}`, title: `Service on port ${1000 + i} reachable`, risk_score: 400 - i,
+  }));
+  const csv = buildRetestCsv(retestDelta({
+    still_open: stillOpen,
+    newly_found: [deltaFinding({ fingerprint: 'HOST|192.0.2.20|exposed_service|6379', subject_id: '192.0.2.20', title: 'Redis reachable', severity: 'CRITICAL', risk_score: 95 })],
+    not_checked_then: [deltaFinding({ fingerprint: 'HOST|192.0.2.21|service_cve|3000', subject_id: '192.0.2.21', category: 'service_cve', title: 'Web server on 3000 matches a known CVE' })],
+    no_longer_seen: [deltaFinding({ fingerprint: 'AP|00:00:5E:00:53:01|encryption', subject_type: 'AP', subject_id: '00:00:5E:00:53:01', category: 'encryption', title: 'WEP encryption', severity: 'CRITICAL', risk_score: 90 })],
+    not_rechecked: [deltaFinding({ fingerprint: 'HOST|198.51.100.7|default_creds|22', subject_id: '198.51.100.7', category: 'default_creds', title: 'Default login accepted' })],
+  }));
+
+  assert.ok(csv.endsWith('\r\n'));
+  const [header, ...rows] = csv.slice(0, -2).split('\r\n').map(cellsOf);
+  assert.deepEqual(header, [
+    'RETEST', 'SEVERITY', 'SUBJECT', 'FINDING', 'RISK_SCORE',
+    'SUBJECT_TYPE', 'CATEGORY', 'FINGERPRINT', 'BASELINE', 'BASELINE_RECORDED',
+  ]);
+  assert.equal(rows.length, 318 + 4);
+  assert.ok(rows.every(r => r.length === header.length), 'a row and the header disagree about column count');
+
+  // The PDF's groups, in its order, and each group's rows in the order the PDF prints them.
+  const groups = [...new Set(rows.map(r => r[0]))];
+  assert.deepEqual(groups, ['STILL OPEN', 'NEWLY FOUND', 'NOT CHECKED IN THE BASELINE', 'NO LONGER SEEN', 'NOT RE-CHECKED']);
+  assert.deepEqual(RETEST_GROUPS.map(([g]) => g), groups);
+  const open = rows.filter(r => r[0] === 'STILL OPEN');
+  assert.equal(open.length, 318);
+  assert.deepEqual(open.map(r => r[7]), stillOpen.map(f => f.fingerprint));
+  assert.deepEqual(open[317], [
+    'STILL OPEN', 'HIGH', '192.0.2.117', 'Service on port 1317 reachable', '83',
+    'HOST', 'exposed_service', 'HOST|192.0.2.117|exposed_service|1317', 'BEFORE THE FIX', '2026-12-01T10:00:00Z',
+  ]);
+  assert.deepEqual(rows.find(r => r[0] === 'NO LONGER SEEN').slice(0, 4), ['NO LONGER SEEN', 'CRITICAL', '00:00:5E:00:53:01', 'WEP encryption']);
+  assert.deepEqual(rows.find(r => r[0] === 'NOT RE-CHECKED').slice(0, 4), ['NOT RE-CHECKED', 'HIGH', '198.51.100.7', 'Default login accepted']);
+});
+
+test('the retest CSV writes its cells as the other CSVs do', () => {
+  // A title and a subject come from the network under audit: quoted, and no formula.
+  const csv = buildRetestCsv(retestDelta({
+    newly_found: [deltaFinding({ title: '=HYPERLINK("http://203.0.113.9","x")', subject_id: '+192.0.2.10', category: null, subject_type: null })],
+  }));
+  const row = csv.split('\r\n')[1];
+  assert.doesNotMatch(row, /(^|,)"[=+]/, 'a formula reached a cell unneutralised');
+  assert.match(row, /"'=HYPERLINK\(""http:\/\/203\.0\.113\.9"",""x""\)"/);
+  assert.match(row, /"'\+192\.0\.2\.10"/);
+  // An absent type or category is an empty cell, not the word null.
+  assert.doesNotMatch(row, /null/);
+});
+
+test('a retest with nothing in any group is the header alone', () => {
+  const csv = buildRetestCsv(retestDelta({ baseline_label: null, baseline_at: null }));
+  assert.equal(csv.split('\r\n').filter(Boolean).length, 1);
 });
 
 // ── Times a machine reads ───────────────────────────────────────────────────

@@ -376,12 +376,14 @@ describe('a connection lost once the map has loaded', () => {
       Windows keeps calling a network connected when it no longer reaches the
       internet (a phone hotspot in a dead spot), so the `offline` event never
       comes. Tiles that keep failing, with none loading in between, are then the
-      only sign. One burst is not: a view needs many tiles, and a blip fails
-      them all at once.
+      only sign. One burst is not, on a basemap that has drawn: a view needs
+      many tiles, and a blip fails them all at once. (With nothing drawn, the
+      burst is a blank map: see "a parked rig" below.)
     */
     vi.useFakeTimers();
     const map = mount();
     act(() => { map.emit('load'); });
+    act(() => { tileLoads(map); });
     const online = currentStyle(map);
 
     act(() => { for (let i = 0; i < T.lostAfterFailures * 2; i++) tileFails(map); });
@@ -399,6 +401,7 @@ describe('a connection lost once the map has loaded', () => {
     vi.useFakeTimers();
     const map = mount();
     act(() => { map.emit('load'); });
+    act(() => { tileLoads(map); });   // a basemap that has drawn
     const online = currentStyle(map);
 
     act(() => { for (let i = 0; i < T.lostAfterFailures; i++) tileFails(map); });
@@ -414,6 +417,56 @@ describe('a connection lost once the map has loaded', () => {
     act(() => { tileLoads(map, 'geojson'); });
     act(() => { tileFails(map); });
     expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+  });
+
+  /*
+    A parked rig (review of v2.1.3, positions-map-engine finding 1). A view asks
+    for its tiles at once, and a rig that does not move asks for no more, so the
+    failures stopped short of lostAfterMs and the map stayed online and blank,
+    saying only that imagery may be incomplete, over an installed archive.
+  */
+  test('a parked rig whose view\'s tiles all failed at once gets the installed archive, not a blank online map', async () => {
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const map = mount();
+    act(() => { map.emit('load'); });
+    const online = currentStyle(map);
+
+    act(() => { for (let i = 0; i < T.lostAfterFailures; i++) tileFails(map); });
+    await wait(T.lostAfterMs - 1);
+    expect(currentStyle(map)).toBe(online);   // a tile may yet load
+    await wait(1);
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/Basemap tiles stopped arriving — using the installed offline basemap/)).toBeTruthy();
+  });
+
+  test('a parked rig whose basemap draws a tile in that time keeps the online map', async () => {
+    vi.useFakeTimers();
+    const map = mount();
+    act(() => { map.emit('load'); });
+    const online = currentStyle(map);
+
+    act(() => { for (let i = 0; i < T.lostAfterFailures; i++) tileFails(map); });
+    await wait(T.lostAfterMs / 2);
+    act(() => { tileLoads(map); });
+    await wait(T.lostAfterMs * 3);
+    expect(currentStyle(map)).toBe(online);
+    expect(screen.getByText(/imagery may be incomplete/i)).toBeTruthy();
+    expect(screen.queryByText(/stopped arriving/)).toBeNull();
+  });
+
+  test('a map closed while it waits on a burst leaves no timer behind', async () => {
+    vi.useFakeTimers();
+    const map = mount();
+    act(() => { map.emit('load'); });
+    act(() => { for (let i = 0; i < T.lostAfterFailures; i++) tileFails(map); });
+    const styles = map.record.styles.length;
+    cleanup();
+
+    expect(vi.getTimerCount()).toBe(0);
+    await wait(T.lostAfterMs * 2);
+    expect(map.record.styles).toHaveLength(styles);
   });
 
   test('a map that has been closed no longer follows the connection', async () => {
@@ -617,6 +670,22 @@ describe('a server that answers while its style will not load', () => {
     expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
   });
 
+  test('once the connection changes, the banner stops saying the map waits for it', async () => {
+    /*
+      Review of v2.1.3, positions-map-engine finding 4. The map asked again
+      after the change, and the banner went on saying it would not until the
+      connection changed, up to the next return.
+    */
+    await refusedTwice();
+    expect(screen.getByText(/keeps this one until the connection changes/)).toBeTruthy();
+
+    goesOffline();
+    comesBack();
+    expect(screen.queryByText(/until the connection changes/)).toBeNull();
+    expect(screen.getByText(/Basemap "DARK" could not be loaded — offline grid in use\./)).toBeTruthy();
+    expect(screen.getByText(/Scanning, GPS logging and recording are UNAFFECTED/)).toBeTruthy();
+  });
+
   test('RETRY tries the online style at once', async () => {
     const first = await refusedTwice();
     act(() => { screen.getByText('RETRY').click(); });
@@ -629,6 +698,176 @@ describe('a server that answers while its style will not load', () => {
     await wait(T.maxWaitMs);
     expect(currentStyle(second)).toBe(MAP_STYLES.DARK);
     expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+  });
+});
+
+/*
+  A server that answers while its tiles will not load (review of v2.1.3,
+  positions-map-engine finding 1). SATELLITE is a style written out in
+  constants.ts, with no document to fail, and DARK's style can come from
+  WebView2's cache. Behind a filter that answers the check and blocks every
+  tile, only the tiles fail, and v2.1.3 stopped the returns only for a style
+  that failed: in the review's twenty minutes, 13 returns and 13 checks, each
+  with "Connection back" and the data layers rebuilt.
+*/
+describe('a server that answers while its tiles will not load', () => {
+  const SATELLITE_TILE = { sourceId: 'satellite', source: { type: 'raster' }, tile: {} };
+  const BASEMAPS = [
+    {
+      name: 'SATELLITE',
+      key: 'SATELLITE',
+      style: MAP_STYLES.SATELLITE as unknown,
+      tile: SATELLITE_TILE,
+      // The tile that shows the whole world: it names no area.
+      check: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/0/0/0',
+    },
+    {
+      name: 'DARK with its style from the cache',
+      key: 'DARK',
+      style: MAP_STYLES.DARK as unknown,
+      tile: { sourceId: 'carto', source: { type: 'vector' }, tile: {} },
+      check: MAP_STYLES.DARK,
+    },
+  ];
+
+  function mountOn(key: string) {
+    useEngineStore.setState(s => ({ config: { ...s.config, mapStyle: key } }) as any);
+    return mount();
+  }
+  afterEach(() => {
+    useEngineStore.setState(s => ({ config: { ...s.config, mapStyle: 'DARK' } }) as any);
+  });
+
+  /**
+   * `ms` of a survey: the view follows the vehicle, so while the online style
+   * is up a tile is asked for every half second, and each gets `answer`. A
+   * style swapped in loads, and the layers go back on it.
+   */
+  async function drive(map: any, online: unknown, tile: object, ms: number, answer = 'tile: 403 Forbidden') {
+    let shown = currentStyle(map);
+    for (let t = 0; t < ms; t += 500) {
+      if (currentStyle(map) !== shown) {
+        shown = currentStyle(map);
+        act(() => { map.emit('styledata'); });
+      }
+      if (shown === online) act(() => { map.emit('error', { ...tile, error: new Error(answer) }); });
+      await wait(500);
+      await settle();
+    }
+  }
+
+  test.each(BASEMAPS)('$name: one return, the server asked again, then the offline basemap until the connection changes', async ({ key, style, tile, check }) => {
+    vi.useFakeTimers();
+    net.reachable = true;   // the check gets an answer: a block page counts
+    const map = mountOn(key);
+    expect(map.record.styles[0]).toBe(style);
+    act(() => { map.emit('load'); });
+
+    await drive(map, style, tile, 60_000);
+    expect(screen.getByText(/Basemap tiles stopped arriving — offline grid in use\./)).toBeTruthy();
+    expect(screen.getByText(/does not load, so the map keeps this one until the connection changes/)).toBeTruthy();
+    // The first load and one return; the check before the return, and once more after it.
+    expect(map.record.styles.filter((s: unknown) => s === style)).toHaveLength(2);
+    expect(net.requests.map(r => r.url)).toEqual([check, check]);
+
+    // And so it stays for the rest of the twenty minutes.
+    const styles = map.record.styles.length;
+    await wait(19 * 60_000);
+    await settle();
+    expect(map.record.styles).toHaveLength(styles);
+    expect(net.requests).toHaveLength(2);
+    expect(screen.queryByText(/Connection back/)).toBeNull();
+  });
+
+  test('a dead spot just after a return is not taken for a filter: nothing answers the second check, and the returns go on', async () => {
+    /*
+      The error a tile gets cannot tell the two apart: a block page with no
+      CORS header fails as a network error does. What can is asking the server
+      again. A phone hotspot whose data comes and goes is how this tool is used.
+    */
+    vi.useFakeTimers();
+    const map = mountOn('SATELLITE');
+    act(() => { map.emit('load'); });
+    act(() => { tileLoads(map, 'raster'); });   // it drew
+    const failFor = async (ms: number) => {
+      for (let t = 0; t <= ms; t += 500) {
+        act(() => { map.emit('error', { ...SATELLITE_TILE, error: new Error('Failed to fetch') }); });
+        if (t < ms) await wait(500);
+      }
+      await settle();
+    };
+
+    // The hotspot's data goes.
+    await failFor(T.lostAfterMs);
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    act(() => { map.emit('styledata'); });
+
+    // It comes back long enough for the check, and goes again at once.
+    net.reachable = true;
+    await wait(T.settleMs);
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.SATELLITE);
+    act(() => { map.emit('styledata'); });
+    net.reachable = false;
+    await failFor(T.lostAfterMs);
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    expect(net.requests).toHaveLength(2);   // the check that let it return, and the one after
+    expect(screen.getByText(/Basemap tiles stopped arriving — offline grid in use\./)).toBeTruthy();
+    expect(screen.queryByText(/until the connection changes/)).toBeNull();
+    act(() => { map.emit('styledata'); });
+
+    // Back for good: the next return, after twice the wait, and it stays.
+    net.reachable = true;
+    await wait(T.settleMs * 2);
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.SATELLITE);
+    act(() => { map.emit('styledata'); });
+    act(() => { tileLoads(map, 'raster'); });
+    await wait(T.maxWaitMs);
+    expect(currentStyle(map)).toBe(MAP_STYLES.SATELLITE);
+    expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+  });
+
+  test('a return whose tiles draw is a return that worked, whatever fails later', async () => {
+    vi.useFakeTimers();
+    net.reachable = true;
+    const map = mountOn('SATELLITE');
+    act(() => { map.emit('load'); });
+    act(() => { tileLoads(map, 'raster'); });
+    goesOffline();
+    await wait(T.offlineGraceMs);
+    act(() => { map.emit('styledata'); });
+    comesBack();
+    await wait(T.settleMs);
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.SATELLITE);
+    act(() => { map.emit('styledata'); });
+    act(() => { tileLoads(map, 'raster'); });
+
+    // Then the tiles stop: a connection lost, not a refusal.
+    await drive(map, MAP_STYLES.SATELLITE, SATELLITE_TILE, T.lostAfterMs + 1000, 'Failed to fetch');
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    expect(screen.queryByText(/until the connection changes/)).toBeNull();
+    expect(net.requests).toHaveLength(1);   // no second check: the return had drawn
+  });
+
+  test('a refused return is tried again on the next connection, and the banner says so at once', async () => {
+    vi.useFakeTimers();
+    net.reachable = true;
+    const map = mountOn('SATELLITE');
+    act(() => { map.emit('load'); });
+    await drive(map, MAP_STYLES.SATELLITE, SATELLITE_TILE, 30_000);
+    expect(screen.getByText(/until the connection changes/)).toBeTruthy();
+
+    goesOffline();
+    comesBack();
+    expect(screen.queryByText(/until the connection changes/)).toBeNull();
+    expect(screen.getByText(/Basemap tiles stopped arriving — offline grid in use\./)).toBeTruthy();
+    await drive(map, MAP_STYLES.SATELLITE, SATELLITE_TILE, 60_000);
+    // One more return on the new connection, refused again after one more second check.
+    expect(map.record.styles.filter((s: unknown) => s === MAP_STYLES.SATELLITE)).toHaveLength(3);
+    expect(net.requests).toHaveLength(4);
+    expect(screen.getByText(/until the connection changes/)).toBeTruthy();
   });
 });
 
@@ -702,15 +941,20 @@ describe('the report figure', () => {
   });
 
   test('online, nothing changes: the online basemap, and no note', async () => {
-    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 50 });
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 10_000 });
     await vi.waitFor(() => expect(instances).toHaveLength(1));
     const map = instances[0];
     map.emit('load');
+    // The framed view's tiles arrive, and the view settles well inside the wait.
+    await vi.waitFor(() => expect(map.record.fitted).toHaveLength(1));
+    map.emit('sourcedata', { sourceId: 'carto', source: { type: 'vector' }, tile: {}, dataType: 'source' });
+    map.emit('idle');
     const result = await pending;
 
     expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
     expect(result.basemap).toBe('cartography');
     expect(result.basemapNoNetwork).toBeUndefined();
+    expect(result.basemapArchiveFailed).toBeUndefined();
     expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
   });
 
@@ -786,5 +1030,80 @@ describe('the report figure', () => {
     expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
     expect(result.basemap).toBe('cartography');
     expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
+  });
+
+  /*
+    Tiles that neither load nor fail before the wait runs out (review of
+    v2.1.3, retest-report LOW 1). A tile request with no answer fails on
+    Windows after about 21 s, past the 20 s wait, and only failures inside
+    the wait were counted: the online map was kept with the survey's area
+    blank, and no note. The wait is cut to 100 ms here.
+  */
+  async function framedAndLeftHanging(loaded: number) {
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 100 });
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+    const map = instances[0];
+    map.emit('load');
+    await vi.waitFor(() => expect(map.record.fitted).toHaveLength(1));
+    for (let i = 0; i < loaded; i++) map.emit('sourcedata', { ...basemapTile, dataType: 'source' });
+    // No `idle`: the rest of the view's requests are still open when the wait ends.
+    return { map, pending };
+  }
+
+  test.each([
+    ['every tile still hanging', 0],
+    ['one tile loaded and the rest still pending', 1],
+  ])('%s when the wait runs out: the archive and its note, not a blank online map', async (_, loaded) => {
+    const reset = await withKestrelArchive();
+    try {
+      const { map, pending } = await framedAndLeftHanging(loaded as number);
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      expect(Object.keys(map.record.styles[1]?.sources ?? {})).toContain('protomaps');
+      await swappedAndSettled(map);
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-archive');
+      expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)?.title)
+        .toBe('BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE');
+    } finally {
+      reset();
+    }
+  });
+
+  test('with no archive installed, a wait that runs out gives the grid, stated as one', async () => {
+    const { resetOfflineStyle } = await import('../../src/lib/basemap');
+    resetOfflineStyle();
+    const { map, pending } = await framedAndLeftHanging(0);
+    await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+    expect(map.record.styles[1]).toBe(REPORT_MAP_OFFLINE_STYLE);
+    await swappedAndSettled(map);
+    const result = await pending;
+
+    expect(result.basemap).toBe('offline-grid');
+    expect(result.basemapArchiveFailed).toBeUndefined();
+    expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork, result.basemapArchiveFailed)?.body)
+      .toMatch(/and no offline basemap archive could be read on this machine, so the backdrop is the offline grid/);
+  });
+
+  test('an archive that was read and would not load is not called one that could not be read', async () => {
+    const reset = await withKestrelArchive();
+    try {
+      const { map, pending } = await framedWith(4, 0);
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      // The archive's style: a glyph or sprite request fails before style.load.
+      map.emit('error', { error: new Error('glyphs 404') });
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(3));
+      expect(map.record.styles[2]).toBe(REPORT_MAP_OFFLINE_STYLE);
+      await swappedAndSettled(map);
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-grid');
+      expect(result.basemapArchiveFailed).toBe(true);
+      const body = basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork, result.basemapArchiveFailed)?.body;
+      expect(body).toMatch(/^The online basemap could not be fetched when this document was generated and the offline basemap archive installed on this machine was read but would not load, so the backdrop is the offline grid\./);
+      expect(body).not.toMatch(/no offline basemap archive could be read/);
+    } finally {
+      reset();
+    }
   });
 });

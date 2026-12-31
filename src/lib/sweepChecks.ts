@@ -18,8 +18,15 @@
  * reads the baseline's archive straight out of `intel_reports`. Every value is
  * checked for its type: a check that could not complete leaves `null` (the
  * engine's tri-state fields), and a `null` is never read as a pass.
+ *
+ * From v2.1.4 the same record says where the checks the operator runs by hand
+ * ran (INSPECT, WEB EXPOSURE, the SMB drawer's share check), which MAC address
+ * each host answered with, and which hosts a sweep names as not probed: the
+ * review of v2.1.3 found unchanged problems from a check run only at the retest
+ * listed as NEWLY FOUND, and a host that moved address read as remediated.
  */
 import { smbObservations, tlsObservations, type ServiceObservation } from './riskEngine';
+import { WEB_PORTS } from './constants';
 
 const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -121,13 +128,118 @@ export interface ArchiveChecks {
   families: Map<string, { untested: Set<string>; settled: Set<string> }>;
   /** Per `<HOST>|<port>`: the family of each weak suite a TLS record saw; null for one only negotiated. */
   weak: Map<string, (string | null)[]>;
+  /**
+   * Per host, the ports INSPECT (the vulnerability scan) looked at: those its
+   * checks ran on to the end (`ports_examined`), each web port whose exposure
+   * check ran at least in part (`ports_incomplete`, unless `reached: false`),
+   * and the port of each finding it raised. `'all'` for a record from before
+   * `ports_examined`, which cannot say which. A host with no entry was not
+   * inspected in this archive, or its scan did not run (`error`).
+   */
+  inspected: Map<string, Set<number> | 'all'>;
+  /**
+   * Hosts the web exposure check looked at: a WEB EXPOSURE run from the drawer
+   * on any port, or INSPECT on any web port. By host, not by port: a run that
+   * meets a redirect to HTTPS on the same address follows it to whatever port
+   * it names, and the archive does not keep where it went.
+   */
+  webChecked: Set<string>;
+  /** `<HOST>|<port>` where the SMB drawer's null-session share check was answered (`shares` a list, empty or not). */
+  sharesRead: Set<string>;
+  /** Per host, the MAC addresses its host records give it, lower case with colons. */
+  macs: Map<string, Set<string>>;
+  /** Every host the archive has a host record for. */
+  hosts: Set<string>;
+  /**
+   * Hosts a sweep scope names as not probed (`failedHosts`: the probe failed,
+   * up to 20 named a subnet). Counted with `addressesNotReached`; the other
+   * addresses a stopped sweep never reached are counted, not named.
+   */
+  unprobed: Set<string>;
 }
 
 export function emptyChecks(): ArchiveChecks {
   return {
     smbOpen: new Set(), tcpOpen: new Set(), sweepSettled: new Set(), sweepRan: new Set(), settled: new Set(),
     families: new Map(), weak: new Map(),
+    inspected: new Map(), webChecked: new Set(), sharesRead: new Set(), macs: new Map(), hosts: new Set(), unprobed: new Set(),
   };
+}
+
+/**
+ * A MAC address as the engine writes it (`aa:bb:cc:dd:ee:ff`), from any case
+ * and either separator; null for anything else, and for the all-zero and
+ * broadcast addresses, which name no device.
+ */
+export function macOf(value: unknown): string | null {
+  const mac = String(value ?? '').trim().toLowerCase().replace(/-/g, ':');
+  if (!/^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/.test(mac)) return null;
+  return mac === '00:00:00:00:00:00' || mac === 'ff:ff:ff:ff:ff:ff' ? null : mac;
+}
+
+/** A port number from an archive's list, or null. */
+function portNumber(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
+}
+
+/**
+ * The ports one INSPECT record looked at, or `'all'` for a record from before
+ * `ports_examined` (v2.0.x), which cannot say; null for a scan that did not
+ * run (`error` and no list).
+ */
+function inspectedPorts(record: Record<string, any>): Set<number> | 'all' | null {
+  if (!Array.isArray(record.ports_examined)) return record.error ? null : 'all';
+  const ports = [
+    ...record.ports_examined,
+    // A web port whose exposure check ran in part, or tested every path before
+    // STOP cut its header check; not one a stopped scan never reached.
+    ...(Array.isArray(record.ports_incomplete) ? record.ports_incomplete : [])
+      .filter((p: any) => isObj(p) && p.reached !== false).map((p: any) => p.port),
+    // A finding's own port: a redirect followed to HTTPS on another port.
+    ...(Array.isArray(record.findings) ? record.findings : []).map((f: any) => (isObj(f) ? f.port : null)),
+  ];
+  return new Set(ports.map(portNumber).filter((p): p is number => p !== null));
+}
+
+function countOf(s: Record<string, any>, camel: string, snake: string): number | null {
+  for (const raw of [s[camel], s[snake]]) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
+}
+
+/** A sweep stopped before it finished: the addresses it probed, of those it planned; null where not recorded. */
+export interface StoppedSweep {
+  reached: number | null;
+  planned: number | null;
+}
+
+/**
+ * Whether the sweep an archive holds was stopped before it finished, as the
+ * coverage section reads it (`aborted` on the archive or on a subnet's scope),
+ * with the figures its scopes record, summed over its subnets: probed, and
+ * planned (`addressesPlanned`, or probed plus not reached). A subnet that ran
+ * to its end left nothing unreached; on a stopped one a figure it does not
+ * record makes the sum unknown. Null for a sweep not recorded as stopped.
+ */
+export function sweepStopped(raw: unknown): StoppedSweep | null {
+  if (!isObj(raw)) return null;
+  const scopes = (Array.isArray(raw.sweepScopes) ? raw.sweepScopes : []).filter(isObj);
+  if (raw.aborted !== true && !scopes.some(s => s.aborted === true)) return null;
+  let reached: number | null = scopes.length > 0 ? 0 : null;
+  let planned: number | null = reached;
+  for (const s of scopes) {
+    const probed = countOf(s, 'addressesProbed', 'addresses_probed');
+    const notReached = countOf(s, 'addressesNotReached', 'addresses_not_reached') ?? (s.aborted === true ? null : 0);
+    const plan = countOf(s, 'addressesPlanned', 'addresses_planned')
+      ?? (probed !== null && notReached !== null ? probed + notReached : null);
+    reached = reached === null || probed === null ? null : reached + probed;
+    planned = planned === null || plan === null ? null : planned + plan;
+  }
+  return { reached, planned };
 }
 
 /** A list an archive keeps per subject, or its single older field (`smbEnum`, `tlsInspection`). */
@@ -169,6 +281,7 @@ export function archiveChecks(raw: unknown, into: ArchiveChecks = emptyChecks())
   for (const h of Array.isArray(raw.hosts) ? raw.hosts : []) {
     if (!isObj(h) || !key(h.ip)) continue;
     const host = key(h.ip);
+    into.hosts.add(host);
     if (tcpPortOpen(h, 445)) into.smbOpen.add(host);
     for (const p of Array.isArray(h.open_ports) ? h.open_ports : []) {
       const port = isObj(p) ? Number(p.port) : NaN;
@@ -176,10 +289,42 @@ export function archiveChecks(raw: unknown, into: ArchiveChecks = emptyChecks())
     }
     if (isObj(h.ssl_cert)) tls(host, h.ssl_cert, true);
     if (isObj(h.smb)) smb(host, h.smb, true);
+    // The engine's reading of the ARP table; none for a host it could not
+    // find there (a routed subnet, an empty cache).
+    const mac = macOf(h.mac);
+    if (mac) into.macs.set(host, (into.macs.get(host) ?? new Set<string>()).add(mac));
   }
-  for (const s of recordsOf(raw, 'smbEnums', 'smbEnum')) if (key(s.target)) smb(key(s.target), s, false);
+  for (const s of recordsOf(raw, 'smbEnums', 'smbEnum')) {
+    if (!key(s.target)) continue;
+    smb(key(s.target), s, false);
+    // `shares` stays null until the share question is answered: `[]` is an answer.
+    if (Array.isArray(s.shares)) into.sharesRead.add(`${key(s.target)}|${typeof s.port === 'number' ? s.port : 445}`);
+  }
   for (const t of recordsOf(raw, 'tlsInspections', 'tlsInspection')) {
     if (key(t.target ?? t.ip)) tls(key(t.target ?? t.ip), t, false);
+  }
+  /*
+    The checks the operator runs by hand, from the service observations: one
+    entry per INSPECT of a host (with the ports it examined), and one per WEB
+    EXPOSURE run from the drawer (`source: 'web_exposure'`).
+  */
+  for (const o of Array.isArray(raw.serviceObservations) ? raw.serviceObservations : []) {
+    if (!isObj(o) || !key(o.target)) continue;
+    const host = key(o.target);
+    if (o.source === 'web_exposure') {
+      into.webChecked.add(host);
+      continue;
+    }
+    const ports = inspectedPorts(o);
+    if (ports === null) continue;
+    const held = into.inspected.get(host);
+    if (ports === 'all' || held === 'all') into.inspected.set(host, 'all');
+    else into.inspected.set(host, new Set([...(held ?? []), ...ports]));
+    if (ports === 'all' || [...ports].some(p => WEB_PORTS.includes(p))) into.webChecked.add(host);
+  }
+  for (const s of Array.isArray(raw.sweepScopes) ? raw.sweepScopes : []) {
+    const failed = isObj(s) ? (s.failedHosts ?? s.failed_hosts) : null;
+    for (const f of Array.isArray(failed) ? failed : []) if (isObj(f) && key(f.ip)) into.unprobed.add(key(f.ip));
   }
   return into;
 }

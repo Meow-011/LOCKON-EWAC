@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { engineIPC } from '../../lib/ipc';
+import { withFullStop } from '../../lib/sentence';
 import { useEngineStore } from '../../stores/engineStore';
 import { MAX_PASSIVE_HOSTS, usePassiveSigintStore } from '../../stores/passiveSigintStore';
 
@@ -159,7 +160,7 @@ export function PassiveSigintView({ address = null }: {
       } catch (err) {
         console.error('[Passive SIGINT] start failed:', err);
         setErrorMsg(
-          `Could not start passive capture: ${err instanceof Error ? err.message : String(err)}. `
+          `Could not start passive capture: ${withFullStop(err instanceof Error ? err.message : String(err))} `
           + 'Nothing is being recorded.'
         );
         setStartTime(null);

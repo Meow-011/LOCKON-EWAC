@@ -9,6 +9,7 @@ import { useReportStore, forgetArchiveData } from '../../stores/reportStore';
 import { engineIPC } from '../../lib/ipc';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../lib/database';
 import { errText } from './format';
+import { withFullStop } from '../../lib/sentence';
 import { workAtRisk } from '../../lib/workGuard';
 import { BACKUP_FILES } from '../../lib/databaseBackup';
 import { clearWebCache, WEB_CACHE_FOLDER } from '../../lib/webCache';
@@ -111,7 +112,7 @@ export function DangerZoneCard() {
       }
       setPurgeStage('DONE');
     } catch (err) {
-      setPurgeError(`Purge failed: ${errText(err)}. Nothing is guaranteed to have been deleted — re-check the footprint.`);
+      setPurgeError(`Purge failed: ${withFullStop(errText(err))} Nothing is guaranteed to have been deleted — re-check the footprint.`);
       setPurgeStage('REVIEW');
     } finally {
       setPurgeConfirmText('');
